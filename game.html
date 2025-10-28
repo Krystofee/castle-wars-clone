@@ -1,0 +1,1486 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Castle Wars - Epic Battle</title>
+    <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+    <script src="https://cdn.socket.io/4.5.4/socket.io.min.js"></script>
+    <style>
+        @keyframes pulse {
+            0%, 100% { transform: scale(1); }
+            50% { transform: scale(1.1); }
+        }
+
+        @keyframes turnBlink {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.6; transform: translateX(-50%) scale(1.1); }
+        }
+
+        @keyframes feedbackFade {
+            0% { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+            100% { opacity: 0; transform: translate(-50%, -100%) scale(1.5); }
+        }
+
+        .highlight {
+            animation: pulse 0.5s ease-in-out;
+        }
+
+        .action-feedback {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            animation: feedbackFade 1.5s ease-out forwards;
+            pointer-events: none;
+            z-index: 500;
+        }
+
+        .turn-indicator-anim {
+            animation: turnBlink 1s ease-in-out;
+        }
+
+        .active-player {
+            animation: playerGlow 2s ease-in-out infinite;
+        }
+
+        @keyframes playerGlow {
+            0%, 100% {
+                text-shadow: 0 0 20px currentColor, 3px 3px 0 #000;
+                transform: scale(1);
+            }
+            50% {
+                text-shadow: 0 0 30px currentColor, 0 0 40px currentColor, 3px 3px 0 #000;
+                transform: scale(1.05);
+            }
+        }
+
+        /* Castle growing animation */
+        .castle-grow {
+            transition: all 0.5s ease-out;
+        }
+
+        /* Fence bars */
+        .fence-bar {
+            background: repeating-linear-gradient(
+                90deg,
+                currentColor 0px,
+                currentColor 8px,
+                transparent 8px,
+                transparent 16px
+            );
+            transition: all 0.3s ease-out;
+        }
+
+        /* Effect animations */
+        @keyframes floatUp {
+            0% {
+                opacity: 1;
+                transform: translateY(0) scale(1);
+            }
+            100% {
+                opacity: 0;
+                transform: translateY(-100px) scale(1.5);
+            }
+        }
+
+        .effect-text {
+            position: absolute;
+            font-size: 3rem;
+            font-weight: 900;
+            animation: floatUp 1.5s ease-out forwards;
+            pointer-events: none;
+            z-index: 1000;
+            text-shadow: 3px 3px 6px rgba(0,0,0,0.8);
+        }
+
+        @keyframes shake {
+            0%, 100% { transform: translateX(0); }
+            25% { transform: translateX(-10px); }
+            75% { transform: translateX(10px); }
+        }
+
+        .shake {
+            animation: shake 0.3s ease-in-out;
+        }
+
+        /* Card play animation */
+        @keyframes cardPlay {
+            0% { transform: scale(1); }
+            50% { transform: scale(1.15); box-shadow: 0 0 30px rgba(255, 255, 255, 0.8); }
+            100% { transform: scale(0.8); opacity: 0; }
+        }
+
+        .card-playing {
+            animation: cardPlay 0.4s ease-out forwards;
+            pointer-events: none;
+        }
+    </style>
+</head>
+<body class="bg-gradient-to-b from-sky-400 via-sky-400 to-green-600 overflow-hidden h-screen">
+    <div id="root"></div>
+
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <script type="text/babel">
+        const { useState, useEffect } = React;
+
+        // Sound System using Web Audio API
+        const AudioContext = window.AudioContext || window.webkitAudioContext;
+        const audioCtx = new AudioContext();
+
+        const playSound = (type, intensity = 1) => {
+            const now = audioCtx.currentTime;
+
+            switch(type) {
+                case 'build':
+                case 'castleGain':
+                    // Upward construction sound
+                    const osc1 = audioCtx.createOscillator();
+                    const gain1 = audioCtx.createGain();
+                    osc1.connect(gain1);
+                    gain1.connect(audioCtx.destination);
+                    osc1.frequency.setValueAtTime(200, now);
+                    osc1.frequency.exponentialRampToValueAtTime(600, now + 0.2);
+                    gain1.gain.setValueAtTime(0.3, now);
+                    gain1.gain.exponentialRampToValueAtTime(0.01, now + 0.2);
+                    osc1.type = 'square';
+                    osc1.start(now);
+                    osc1.stop(now + 0.2);
+                    break;
+
+                case 'wallGain':
+                    // Wall build sound - lower pitch
+                    const osc2 = audioCtx.createOscillator();
+                    const gain2 = audioCtx.createGain();
+                    osc2.connect(gain2);
+                    gain2.connect(audioCtx.destination);
+                    osc2.frequency.setValueAtTime(150, now);
+                    osc2.frequency.exponentialRampToValueAtTime(400, now + 0.25);
+                    gain2.gain.setValueAtTime(0.25, now);
+                    gain2.gain.exponentialRampToValueAtTime(0.01, now + 0.25);
+                    osc2.type = 'square';
+                    osc2.start(now);
+                    osc2.stop(now + 0.25);
+                    break;
+
+                case 'wallDamage':
+                    // Wall hit - cracking sound
+                    const osc3 = audioCtx.createOscillator();
+                    const gain3 = audioCtx.createGain();
+                    osc3.connect(gain3);
+                    gain3.connect(audioCtx.destination);
+                    osc3.frequency.setValueAtTime(400, now);
+                    osc3.frequency.exponentialRampToValueAtTime(100, now + 0.2);
+                    gain3.gain.setValueAtTime(0.3 * intensity, now);
+                    gain3.gain.exponentialRampToValueAtTime(0.01, now + 0.2);
+                    osc3.type = 'sawtooth';
+                    osc3.start(now);
+                    osc3.stop(now + 0.2);
+                    break;
+
+                case 'castleDamage':
+                    // Castle hit - MAGNIFICENT dramatic sound
+                    const osc4a = audioCtx.createOscillator();
+                    const osc4b = audioCtx.createOscillator();
+                    const gain4 = audioCtx.createGain();
+                    osc4a.connect(gain4);
+                    osc4b.connect(gain4);
+                    gain4.connect(audioCtx.destination);
+                    // Deep rumble
+                    osc4a.frequency.setValueAtTime(100, now);
+                    osc4a.frequency.exponentialRampToValueAtTime(40, now + 0.5);
+                    osc4a.type = 'sawtooth';
+                    // High impact
+                    osc4b.frequency.setValueAtTime(1000, now);
+                    osc4b.frequency.exponentialRampToValueAtTime(60, now + 0.4);
+                    osc4b.type = 'square';
+                    gain4.gain.setValueAtTime(0.5 * intensity, now);
+                    gain4.gain.exponentialRampToValueAtTime(0.01, now + 0.5);
+                    osc4a.start(now);
+                    osc4b.start(now);
+                    osc4a.stop(now + 0.5);
+                    osc4b.stop(now + 0.5);
+                    break;
+
+                case 'resource':
+                case 'resourceGain':
+                    // Coin/resource sound
+                    const osc5 = audioCtx.createOscillator();
+                    const gain5 = audioCtx.createGain();
+                    osc5.connect(gain5);
+                    gain5.connect(audioCtx.destination);
+                    osc5.frequency.setValueAtTime(800, now);
+                    osc5.frequency.setValueAtTime(1000, now + 0.05);
+                    gain5.gain.setValueAtTime(0.2, now);
+                    gain5.gain.exponentialRampToValueAtTime(0.01, now + 0.15);
+                    osc5.type = 'sine';
+                    osc5.start(now);
+                    osc5.stop(now + 0.15);
+                    break;
+
+                case 'attack':
+                    // Generic attack sound
+                    const osc6 = audioCtx.createOscillator();
+                    const gain6 = audioCtx.createGain();
+                    osc6.connect(gain6);
+                    gain6.connect(audioCtx.destination);
+                    osc6.frequency.setValueAtTime(800, now);
+                    osc6.frequency.exponentialRampToValueAtTime(50, now + 0.3);
+                    gain6.gain.setValueAtTime(0.4, now);
+                    gain6.gain.exponentialRampToValueAtTime(0.01, now + 0.3);
+                    osc6.type = 'sawtooth';
+                    osc6.start(now);
+                    osc6.stop(now + 0.3);
+                    break;
+
+                case 'special':
+                    // Magical sparkle sound
+                    const osc7 = audioCtx.createOscillator();
+                    const gain7 = audioCtx.createGain();
+                    osc7.connect(gain7);
+                    gain7.connect(audioCtx.destination);
+                    osc7.frequency.setValueAtTime(1000, now);
+                    osc7.frequency.setValueAtTime(1500, now + 0.1);
+                    osc7.frequency.setValueAtTime(800, now + 0.2);
+                    gain7.gain.setValueAtTime(0.25, now);
+                    gain7.gain.exponentialRampToValueAtTime(0.01, now + 0.25);
+                    osc7.type = 'sine';
+                    osc7.start(now);
+                    osc7.stop(now + 0.25);
+                    break;
+
+                case 'discard':
+                    // Swish sound
+                    const osc8 = audioCtx.createOscillator();
+                    const gain8 = audioCtx.createGain();
+                    osc8.connect(gain8);
+                    gain8.connect(audioCtx.destination);
+                    osc8.frequency.setValueAtTime(400, now);
+                    osc8.frequency.exponentialRampToValueAtTime(100, now + 0.15);
+                    gain8.gain.setValueAtTime(0.15, now);
+                    gain8.gain.exponentialRampToValueAtTime(0.01, now + 0.15);
+                    osc8.type = 'triangle';
+                    osc8.start(now);
+                    osc8.stop(now + 0.15);
+                    break;
+
+                case 'turn':
+                    // Turn change chime
+                    const osc9 = audioCtx.createOscillator();
+                    const gain9 = audioCtx.createGain();
+                    osc9.connect(gain9);
+                    gain9.connect(audioCtx.destination);
+                    osc9.frequency.setValueAtTime(440, now);
+                    osc9.frequency.setValueAtTime(554, now + 0.1);
+                    gain9.gain.setValueAtTime(0.2, now);
+                    gain9.gain.setValueAtTime(0.2, now + 0.1);
+                    gain9.gain.exponentialRampToValueAtTime(0.01, now + 0.4);
+                    osc9.type = 'sine';
+                    osc9.start(now);
+                    osc9.stop(now + 0.4);
+                    break;
+
+                case 'victory':
+                    // Victory fanfare
+                    const osc10 = audioCtx.createOscillator();
+                    const gain10 = audioCtx.createGain();
+                    osc10.connect(gain10);
+                    gain10.connect(audioCtx.destination);
+                    osc10.frequency.setValueAtTime(523, now);
+                    osc10.frequency.setValueAtTime(659, now + 0.2);
+                    osc10.frequency.setValueAtTime(784, now + 0.4);
+                    gain10.gain.setValueAtTime(0.3, now);
+                    gain10.gain.exponentialRampToValueAtTime(0.01, now + 0.6);
+                    osc10.type = 'sine';
+                    osc10.start(now);
+                    osc10.stop(now + 0.6);
+                    break;
+
+                case 'error':
+                    // Error buzz
+                    const osc11 = audioCtx.createOscillator();
+                    const gain11 = audioCtx.createGain();
+                    osc11.connect(gain11);
+                    gain11.connect(audioCtx.destination);
+                    osc11.frequency.setValueAtTime(150, now);
+                    gain11.gain.setValueAtTime(0.2, now);
+                    gain11.gain.exponentialRampToValueAtTime(0.01, now + 0.2);
+                    osc11.type = 'sawtooth';
+                    osc11.start(now);
+                    osc11.stop(now + 0.2);
+                    break;
+            }
+        };
+
+        // Complete Castle Wars card database
+        const CARD_DATABASE = [
+            // === BRICK CARDS ===
+            { id: 1, name: "House", type: "build", cost: { bricks: 5 }, icon: "🏠", effect: "Castle +5", castleGain: 5 },
+            { id: 2, name: "Fence", type: "build", cost: { bricks: 5 }, icon: "🚧", effect: "Wall +9", wallGain: 9 },
+            { id: 3, name: "Tower", type: "build", cost: { bricks: 10 }, icon: "🗼", effect: "Castle +10", castleGain: 10 },
+            { id: 4, name: "Catapult", type: "attack", cost: { bricks: 7 }, icon: "🎯", effect: "Enemy -12", damage: 12 },
+            { id: 5, name: "Large Wall", type: "build", cost: { bricks: 14 }, icon: "🧱", effect: "Wall +20", wallGain: 20 },
+            { id: 6, name: "Battering Ram", type: "attack", cost: { bricks: 7 }, icon: "🪓", effect: "Enemy -9", damage: 9 },
+            { id: 7, name: "Babylon", type: "build", cost: { bricks: 28 }, icon: "🏛️", effect: "Castle +30", castleGain: 30 },
+            { id: 8, name: "Tavern", type: "build", cost: { bricks: 12 }, icon: "🍺", effect: "Castle +15", castleGain: 15 },
+            { id: 9, name: "Builder", type: "resource", cost: { bricks: 5 }, icon: "👷", effect: "+1 Builder", builderGain: 1 },
+            { id: 53, name: "Builder", type: "resource", cost: { bricks: 5 }, icon: "👷", effect: "+1 Builder", builderGain: 1 },
+            { id: 54, name: "Builder", type: "resource", cost: { bricks: 5 }, icon: "👷", effect: "+1 Builder", builderGain: 1 },
+            { id: 55, name: "Builder", type: "resource", cost: { bricks: 5 }, icon: "👷", effect: "+1 Builder", builderGain: 1 },
+            { id: 10, name: "Reverse", type: "special", cost: { bricks: 3 }, icon: "🔄", effect: "Wall -4\nCastle +8", special: "reverse" },
+            { id: 11, name: "Wain", type: "special", cost: { bricks: 10 }, icon: "🛒", effect: "Enemy -6\nYou +6", special: "wain" },
+            { id: 12, name: "School", type: "resource", cost: { bricks: 30 }, icon: "🏫", effect: "+1 Builder\n+1 Mage\n+1 Soldier", special: "school" },
+            { id: 13, name: "All Bricks", type: "special", cost: { bricks: 1 }, icon: "🧱✨", effect: "All produce\nBricks next", special: "allBricks" },
+            { id: 14, name: "Bribe Builder", type: "special", cost: { bricks: 22 }, icon: "💰👷", effect: "Steal 1\nBuilder", special: "bribeBuilder" },
+
+            // === CRYSTAL CARDS ===
+            { id: 15, name: "Add Crystals", type: "resource", cost: { crystals: 5 }, icon: "💎", effect: "+8 Crystals", crystalGain: 8 },
+            { id: 16, name: "Mage", type: "resource", cost: { crystals: 5 }, icon: "🧙", effect: "+1 Mage", mageGain: 1 },
+            { id: 56, name: "Mage", type: "resource", cost: { crystals: 5 }, icon: "🧙", effect: "+1 Mage", mageGain: 1 },
+            { id: 57, name: "Mage", type: "resource", cost: { crystals: 5 }, icon: "🧙", effect: "+1 Mage", mageGain: 1 },
+            { id: 58, name: "Mage", type: "resource", cost: { crystals: 5 }, icon: "🧙", effect: "+1 Mage", mageGain: 1 },
+            { id: 17, name: "Conjure Wall", type: "build", cost: { crystals: 14 }, icon: "🧱✨", effect: "Wall +20", wallGain: 20 },
+            { id: 18, name: "Magic Defence", type: "special", cost: { crystals: 10 }, icon: "🛡️✨", effect: "Block next\nattack", special: "shield" },
+            { id: 19, name: "Magic Bricks", type: "special", cost: { crystals: 16 }, icon: "🪄🧱", effect: "Double next\nbuild", special: "doubleBuild" },
+            { id: 20, name: "Lightning", type: "attack", cost: { crystals: 15 }, icon: "⚡", effect: "Enemy -22", damage: 22 },
+            { id: 21, name: "Hail Storm", type: "attack", cost: { crystals: 10 }, icon: "🌨️", effect: "Enemy -18", damage: 18 },
+            { id: 22, name: "Quake", type: "attack", cost: { crystals: 18 }, icon: "🌋", effect: "Enemy -27", damage: 27 },
+            { id: 23, name: "Remove Bricks", type: "special", cost: { crystals: 5 }, icon: "❌🧱", effect: "Enemy -8\nBricks", special: "removeBricks" },
+            { id: 24, name: "Remove Crystals", type: "special", cost: { crystals: 5 }, icon: "❌💎", effect: "Enemy -8\nCrystals", special: "removeCrystals" },
+            { id: 25, name: "Remove Weapons", type: "special", cost: { crystals: 5 }, icon: "❌⚔️", effect: "Enemy -8\nWeapons", special: "removeWeapons" },
+            { id: 26, name: "All Crystals", type: "special", cost: { crystals: 1 }, icon: "💎✨", effect: "All produce\nCrystals next", special: "allCrystals" },
+            { id: 27, name: "Pixies", type: "build", cost: { crystals: 18 }, icon: "🧚", effect: "Castle +22", castleGain: 22 },
+            { id: 28, name: "Add Bricks", type: "resource", cost: { crystals: 5 }, icon: "🧱", effect: "+8 Bricks", brickGain: 8 },
+            { id: 29, name: "Add Weapons", type: "resource", cost: { crystals: 5 }, icon: "⚔️", effect: "+8 Weapons", weaponGain: 8 },
+            { id: 30, name: "Bribe Mage", type: "special", cost: { crystals: 22 }, icon: "💰🧙", effect: "Steal 1\nMage", special: "bribeMage" },
+
+            // === WEAPON CARDS ===
+            { id: 31, name: "Archer", type: "attack", cost: { weapons: 1 }, icon: "🏹", effect: "Enemy -2", damage: 2 },
+            { id: 32, name: "Fire Archer", type: "attack", cost: { weapons: 3 }, icon: "🏹🔥", effect: "Enemy -5", damage: 5 },
+            { id: 33, name: "Platoon", type: "attack", cost: { weapons: 5 }, icon: "👥", effect: "Enemy -9", damage: 9 },
+            { id: 34, name: "Knight", type: "attack", cost: { weapons: 7 }, icon: "🛡️", effect: "Enemy -12", damage: 12 },
+            { id: 35, name: "Cannon", type: "attack", cost: { weapons: 12 }, icon: "💣", effect: "Enemy -20", damage: 20 },
+            { id: 36, name: "Ambush", type: "attack", cost: { weapons: 15 }, icon: "🗡️", effect: "Enemy -15", damage: 15 },
+            { id: 37, name: "Bomb", type: "attack", cost: { weapons: 10 }, icon: "💥", effect: "Enemy -18", damage: 18 },
+            { id: 38, name: "Recruit", type: "resource", cost: { weapons: 5 }, icon: "🎖️", effect: "+1 Soldier", soldierGain: 1 },
+            { id: 59, name: "Recruit", type: "resource", cost: { weapons: 5 }, icon: "🎖️", effect: "+1 Soldier", soldierGain: 1 },
+            { id: 60, name: "Recruit", type: "resource", cost: { weapons: 5 }, icon: "🎖️", effect: "+1 Soldier", soldierGain: 1 },
+            { id: 61, name: "Recruit", type: "resource", cost: { weapons: 5 }, icon: "🎖️", effect: "+1 Soldier", soldierGain: 1 },
+            { id: 39, name: "Guards", type: "build", cost: { weapons: 7 }, icon: "💂", effect: "Wall +12", wallGain: 12 },
+            { id: 40, name: "Roadblock", type: "special", cost: { weapons: 8 }, icon: "🚧", effect: "Enemy skip\nproduction", special: "roadblock" },
+            { id: 41, name: "Sabotage", type: "special", cost: { weapons: 10 }, icon: "🔪", effect: "Enemy\ndiscard 1", special: "sabotage" },
+            { id: 42, name: "Bribe Soldier", type: "special", cost: { weapons: 22 }, icon: "💰⚔️", effect: "Steal 1\nSoldier", special: "bribeSoldier" },
+            { id: 43, name: "All Weapons", type: "special", cost: { weapons: 1 }, icon: "⚔️✨", effect: "All produce\nWeapons next", special: "allWeapons" },
+
+            // === MULTI-RESOURCE CARDS ===
+            { id: 44, name: "Ballista", type: "attack", cost: { bricks: 4, weapons: 4 }, icon: "🎯", effect: "Enemy -8", damage: 8 },
+            { id: 45, name: "Comet Strike", type: "attack", cost: { bricks: 20, crystals: 10 }, icon: "☄️", effect: "Enemy -30", damage: 30 },
+            { id: 46, name: "Dragon", type: "attack", cost: { bricks: 20, crystals: 20 }, icon: "🐉", effect: "Enemy -38", damage: 38 },
+            { id: 47, name: "Trojan Horse", type: "attack", cost: { bricks: 14, weapons: 20 }, icon: "🐴", effect: "Enemy -28\nIgnore Wall", special: "trojan", damage: 28 },
+            { id: 48, name: "Giant Snowball", type: "attack", cost: { bricks: 6, crystals: 6 }, icon: "⛄", effect: "Enemy -12", damage: 12 },
+            { id: 49, name: "Magic Weapons", type: "special", cost: { crystals: 15 }, icon: "🪄⚔️", effect: "Double next\nattack", special: "doubleAttack" },
+            { id: 50, name: "Dispel", type: "special", cost: { bricks: 2, crystals: 2, weapons: 2 }, icon: "🌟", effect: "Remove all\nenemy buffs", special: "dispel" },
+            { id: 51, name: "Thief", type: "special", cost: { crystals: 12 }, icon: "🥷", effect: "Steal 6 of\neach resource", special: "thief" },
+            { id: 52, name: "Curse", type: "special", cost: { bricks: 18, crystals: 18, weapons: 18 }, icon: "😈", effect: "Enemy -1\nall/turn", special: "curse" },
+
+            // === MORE CHEAP ATTACKS ===
+            { id: 62, name: "Spearman", type: "attack", cost: { weapons: 3 }, icon: "🗡️", effect: "Enemy -6", damage: 6 },
+            { id: 63, name: "Spearman", type: "attack", cost: { weapons: 3 }, icon: "🗡️", effect: "Enemy -6", damage: 6 },
+            { id: 64, name: "Rock Throw", type: "attack", cost: { bricks: 4 }, icon: "🪨", effect: "Enemy -7", damage: 7 },
+            { id: 65, name: "Rock Throw", type: "attack", cost: { bricks: 4 }, icon: "🪨", effect: "Enemy -7", damage: 7 },
+            { id: 66, name: "Fireball", type: "attack", cost: { crystals: 6 }, icon: "🔥", effect: "Enemy -10", damage: 10 },
+            { id: 67, name: "Fireball", type: "attack", cost: { crystals: 6 }, icon: "🔥", effect: "Enemy -10", damage: 10 },
+            { id: 68, name: "Ice Shard", type: "attack", cost: { crystals: 4 }, icon: "❄️", effect: "Enemy -8", damage: 8 },
+            { id: 69, name: "Ice Shard", type: "attack", cost: { crystals: 4 }, icon: "❄️", effect: "Enemy -8", damage: 8 },
+            { id: 70, name: "Crossbow", type: "attack", cost: { weapons: 4 }, icon: "🏹", effect: "Enemy -7", damage: 7 },
+            { id: 71, name: "Crossbow", type: "attack", cost: { weapons: 4 }, icon: "🏹", effect: "Enemy -7", damage: 7 },
+            { id: 72, name: "Battering Stick", type: "attack", cost: { bricks: 3 }, icon: "🪵", effect: "Enemy -5", damage: 5 },
+            { id: 73, name: "Battering Stick", type: "attack", cost: { bricks: 3 }, icon: "🪵", effect: "Enemy -5", damage: 5 },
+        ];
+
+        function CastleWarsGame() {
+            const [currentTurn, setCurrentTurn] = useState(1);
+            const [feedback, setFeedback] = useState(null);
+            const [gameOver, setGameOver] = useState(null);
+            const [cardPlayedThisTurn, setCardPlayedThisTurn] = useState(false);
+
+            // Multiplayer state
+            const [ws, setWs] = useState(null);
+            const [lobbyCode, setLobbyCode] = useState("");
+            const [lobbyInput, setLobbyInput] = useState("");
+            const [myPlayerNumber, setMyPlayerNumber] = useState(null);
+            const [gameMode, setGameMode] = useState("menu"); // menu, local, multiplayer
+            const [opponentConnected, setOpponentConnected] = useState(false);
+
+            // Player 1 state
+            const [p1Castle, setP1Castle] = useState(30);
+            const [p1Wall, setP1Wall] = useState(10);
+            const [p1Builders, setP1Builders] = useState(2);
+            const [p1Bricks, setP1Bricks] = useState(5);
+            const [p1Soldiers, setP1Soldiers] = useState(2);
+            const [p1Weapons, setP1Weapons] = useState(5);
+            const [p1Mages, setP1Mages] = useState(2);
+            const [p1Crystals, setP1Crystals] = useState(5);
+            const [p1Cards, setP1Cards] = useState([]);
+            const [p1Shield, setP1Shield] = useState(false);
+            const [p1DoubleBuild, setP1DoubleBuild] = useState(false);
+            const [p1DoubleAttack, setP1DoubleAttack] = useState(false);
+            const [p1Cursed, setP1Cursed] = useState(false);
+            const [p1Roadblock, setP1Roadblock] = useState(false);
+
+            // Player 2 state
+            const [p2Castle, setP2Castle] = useState(30);
+            const [p2Wall, setP2Wall] = useState(10);
+            const [p2Builders, setP2Builders] = useState(2);
+            const [p2Bricks, setP2Bricks] = useState(5);
+            const [p2Soldiers, setP2Soldiers] = useState(2);
+            const [p2Weapons, setP2Weapons] = useState(5);
+            const [p2Mages, setP2Mages] = useState(2);
+            const [p2Crystals, setP2Crystals] = useState(5);
+            const [p2Cards, setP2Cards] = useState([]);
+            const [p2Shield, setP2Shield] = useState(false);
+            const [p2DoubleBuild, setP2DoubleBuild] = useState(false);
+            const [p2DoubleAttack, setP2DoubleAttack] = useState(false);
+            const [p2Cursed, setP2Cursed] = useState(false);
+            const [p2Roadblock, setP2Roadblock] = useState(false);
+
+            // Initialize decks
+            useEffect(() => {
+                if (gameMode === 'local') {
+                    dealCards();
+                }
+            }, [gameMode]);
+
+            // Socket.io functions
+            const connectSocket = () => {
+                const socket = io();
+
+                socket.on('connect', () => {
+                    console.log('[Socket.io] Connected:', socket.id);
+                    setWs(socket);
+                });
+
+                socket.on('lobby_created', (data) => {
+                    console.log('[Socket.io] Received: lobby_created', data);
+                    setLobbyCode(data.code);
+                    setMyPlayerNumber(1);
+                    setGameMode('waiting');
+                });
+
+                socket.on('lobby_joined', (data) => {
+                    console.log('[Socket.io] Received: lobby_joined', data);
+                    setLobbyCode(data.code);
+                    setMyPlayerNumber(2);
+                    setOpponentConnected(true);
+                    setGameMode('multiplayer');
+                    dealCards();
+                });
+
+                socket.on('player_joined', (data) => {
+                    console.log('[Socket.io] Received: player_joined', data);
+                    setOpponentConnected(true);
+                    setGameMode('multiplayer');
+                    dealCards();
+                });
+
+                socket.on('card_played', (data) => {
+                    console.log('[Socket.io] Received: card_played', data);
+                    const { card, player } = data;
+                    applyCardEffect(card, player);
+                    const newCard = {...CARD_DATABASE[Math.floor(Math.random() * CARD_DATABASE.length)]};
+                    if (player === 1) {
+                        setP1Cards(prev => prev.map(c => c.id === card.id ? newCard : c));
+                    } else {
+                        setP2Cards(prev => prev.map(c => c.id === card.id ? newCard : c));
+                    }
+                    setCardPlayedThisTurn(true);
+                    setTimeout(() => endTurn(), 800);
+                });
+
+                socket.on('player_disconnected', () => {
+                    console.log('[Socket.io] Opponent disconnected');
+                    showFeedback("❌ Opponent disconnected");
+                    setOpponentConnected(false);
+                    setGameMode('menu');
+                });
+
+                socket.on('error', (data) => {
+                    console.log('[Socket.io] Error:', data);
+                    showFeedback(`❌ ${data.message}`);
+                });
+
+                socket.on('disconnect', () => {
+                    console.log('[Socket.io] Disconnected');
+                    setWs(null);
+                });
+
+                return socket;
+            };
+
+            const createLobby = () => {
+                const socket = connectSocket();
+                socket.emit('create_lobby', {});
+            };
+
+            const joinLobby = () => {
+                if (!lobbyInput || lobbyInput.length !== 5) {
+                    showFeedback("❌ Enter 5-character code");
+                    return;
+                }
+                const socket = connectSocket();
+                socket.emit('join_lobby', { code: lobbyInput.toUpperCase() });
+            };
+
+            const startLocalGame = () => {
+                setGameMode('local');
+                setMyPlayerNumber(null);
+            };
+
+            const dealCards = () => {
+                const shuffled = [...CARD_DATABASE].sort(() => Math.random() - 0.5);
+                // Clone cards to give each a unique reference
+                setP1Cards(shuffled.slice(0, 8).map(card => ({...card})));
+                setP2Cards(shuffled.slice(8, 16).map(card => ({...card})));
+            };
+
+            const showFeedback = (message) => {
+                setFeedback(message);
+                setTimeout(() => setFeedback(null), 1500);
+            };
+
+            const canAffordCard = (card, player) => {
+                const resources = player === 1
+                    ? { bricks: p1Bricks, weapons: p1Weapons, crystals: p1Crystals }
+                    : { bricks: p2Bricks, weapons: p2Weapons, crystals: p2Crystals };
+
+                for (let resource in card.cost) {
+                    if (resources[resource] < card.cost[resource]) {
+                        return false;
+                    }
+                }
+                return true;
+            };
+
+            const discardCard = (card, player) => {
+                if (currentTurn !== player) {
+                    playSound('error');
+                    showFeedback("❌ Not your turn!");
+                    return;
+                }
+
+                if (cardPlayedThisTurn) {
+                    playSound('error');
+                    showFeedback("❌ Already played this turn!");
+                    return;
+                }
+
+                // Replace discarded card with a clone
+                const newCard = {...CARD_DATABASE[Math.floor(Math.random() * CARD_DATABASE.length)]};
+                if (player === 1) {
+                    setP1Cards(prev => prev.map(c => c === card ? newCard : c));
+                } else {
+                    setP2Cards(prev => prev.map(c => c === card ? newCard : c));
+                }
+
+                playSound('discard');
+                showFeedback("🗑️ Card Discarded");
+                setCardPlayedThisTurn(true);
+
+                // Auto end turn after discarding
+                setTimeout(() => endTurn(), 800);
+            };
+
+            const playCard = (card, player, cardElement) => {
+                if (currentTurn !== player) {
+                    playSound('error');
+                    showFeedback("❌ Not your turn!");
+                    return;
+                }
+
+                if (cardPlayedThisTurn) {
+                    playSound('error');
+                    showFeedback("❌ Already played this turn!");
+                    return;
+                }
+
+                if (!canAffordCard(card, player)) {
+                    playSound('error');
+                    showFeedback("❌ Not enough resources!");
+                    return;
+                }
+
+                // Trigger card play animation
+                if (cardElement) {
+                    cardElement.classList.add('card-playing');
+                }
+
+                // Pay costs
+                if (player === 1) {
+                    setP1Bricks(prev => Math.max(0, prev - (card.cost.bricks || 0)));
+                    setP1Weapons(prev => Math.max(0, prev - (card.cost.weapons || 0)));
+                    setP1Crystals(prev => Math.max(0, prev - (card.cost.crystals || 0)));
+                } else {
+                    setP2Bricks(prev => Math.max(0, prev - (card.cost.bricks || 0)));
+                    setP2Weapons(prev => Math.max(0, prev - (card.cost.weapons || 0)));
+                    setP2Crystals(prev => Math.max(0, prev - (card.cost.crystals || 0)));
+                }
+
+                // Apply effects
+                applyCardEffect(card, player);
+
+                // Replace played card with a clone
+                const newCard = {...CARD_DATABASE[Math.floor(Math.random() * CARD_DATABASE.length)]};
+                if (player === 1) {
+                    setP1Cards(prev => prev.map(c => c === card ? newCard : c));
+                } else {
+                    setP2Cards(prev => prev.map(c => c === card ? newCard : c));
+                }
+
+                // Sounds are now played in applyCardEffect based on specific effects
+                showFeedback(`✅ ${card.name}!`);
+                setCardPlayedThisTurn(true);
+
+                // Broadcast to opponent in multiplayer via Socket.io
+                if (ws && gameMode === 'multiplayer' && myPlayerNumber === player) {
+                    try {
+                        console.log('[Socket.io] Emitting play_card:', {
+                            code: lobbyCode,
+                            player: player,
+                            card: card.name
+                        });
+                        ws.emit('play_card', {
+                            code: lobbyCode,
+                            player: player,
+                            card: card
+                        });
+                        console.log('[Socket.io] Card event emitted successfully');
+                    } catch (error) {
+                        console.error('[Socket.io] Error emitting card:', error);
+                    }
+                } else {
+                    console.log('[Socket.io] Not broadcasting - conditions not met', {
+                        hasWs: !!ws,
+                        gameMode,
+                        myPlayerNumber,
+                        player
+                    });
+                }
+
+                // Auto end turn after playing card
+                setTimeout(() => endTurn(), 800);
+            };
+
+            // Helper function to show floating effect text
+            const showEffectText = (text, color, playerNum, offset = {x: 0, y: 0}) => {
+                const effectEl = document.createElement('div');
+                effectEl.className = 'effect-text';
+                effectEl.style.color = color;
+                effectEl.textContent = text;
+
+                // Position over the correct player's castle
+                const castles = document.querySelectorAll('.castle-grow');
+                const targetCastle = castles[playerNum - 1];
+                if (targetCastle) {
+                    const rect = targetCastle.getBoundingClientRect();
+                    effectEl.style.position = 'fixed';
+                    effectEl.style.left = `${rect.left + rect.width / 2 + offset.x}px`;
+                    effectEl.style.top = `${rect.top + rect.height / 3 + offset.y}px`;
+                    effectEl.style.transform = 'translate(-50%, -50%)';
+                    document.body.appendChild(effectEl);
+
+                    // Remove after animation completes
+                    setTimeout(() => effectEl.remove(), 1500);
+                }
+            };
+
+            // Helper function to show resource effect text
+            const showResourceEffect = (text, color, playerNum, resourceType) => {
+                const effectEl = document.createElement('div');
+                effectEl.className = 'effect-text';
+                effectEl.style.color = color;
+                effectEl.style.fontSize = '2rem';
+                effectEl.textContent = text;
+
+                // Find the resource display based on player and type
+                const containers = document.querySelectorAll('.flex.justify-between.p-4')[0];
+                const playerSection = playerNum === 1 ?
+                    containers.querySelector('.flex.flex-col.gap-2.min-w-\\[280px\\]') :
+                    containers.querySelectorAll('.flex.flex-col.gap-2.min-w-\\[280px\\]')[1];
+
+                if (playerSection) {
+                    const rect = playerSection.getBoundingClientRect();
+                    effectEl.style.position = 'fixed';
+                    effectEl.style.left = `${rect.left + rect.width / 2}px`;
+                    effectEl.style.top = `${rect.top + 60}px`;
+                    effectEl.style.transform = 'translate(-50%, 0)';
+                    document.body.appendChild(effectEl);
+
+                    setTimeout(() => effectEl.remove(), 1500);
+                }
+            };
+
+            // Helper function to shake castle/wall
+            const shakeCastle = (playerNum) => {
+                const castles = document.querySelectorAll('.castle-grow');
+                const targetCastle = castles[playerNum - 1];
+                if (targetCastle) {
+                    targetCastle.classList.add('shake');
+                    setTimeout(() => targetCastle.classList.remove('shake'), 300);
+                }
+            };
+
+            // Helper function to shake fence bars
+            const shakeFence = (playerNum) => {
+                const fences = document.querySelectorAll('.fence-bar');
+                const targetFence = fences[playerNum - 1];
+                if (targetFence) {
+                    targetFence.classList.add('shake');
+                    setTimeout(() => targetFence.classList.remove('shake'), 300);
+                }
+            };
+
+            const applyCardEffect = (card, player) => {
+                const currentPlayer = player === 1;
+                const enemy = !currentPlayer;
+
+                // Build effects
+                if (card.castleGain) {
+                    const amount = currentPlayer && p1DoubleBuild ? card.castleGain * 2 :
+                                 enemy && p2DoubleBuild ? card.castleGain * 2 :
+                                 card.castleGain;
+                    if (player === 1) {
+                        setP1Castle(prev => Math.min(100, prev + amount));
+                        if (p1DoubleBuild) setP1DoubleBuild(false);
+                    } else {
+                        setP2Castle(prev => Math.min(100, prev + amount));
+                        if (p2DoubleBuild) setP2DoubleBuild(false);
+                    }
+                    // Show effect and play sound
+                    showEffectText(`+${amount}`, '#4ade80', player);
+                    playSound('castleGain');
+                }
+
+                if (card.wallGain) {
+                    const amount = currentPlayer && p1DoubleBuild ? card.wallGain * 2 :
+                                 enemy && p2DoubleBuild ? card.wallGain * 2 :
+                                 card.wallGain;
+                    if (player === 1) {
+                        setP1Wall(prev => Math.min(50, prev + amount));
+                        if (p1DoubleBuild) setP1DoubleBuild(false);
+                    } else {
+                        setP2Wall(prev => Math.min(50, prev + amount));
+                        if (p2DoubleBuild) setP2DoubleBuild(false);
+                    }
+                    // Show effect and play sound
+                    showEffectText(`+${amount}`, '#60a5fa', player);
+                    playSound('wallGain');
+                }
+
+                // Attack effects
+                if (card.damage) {
+                    const enemyPlayer = player === 1 ? 2 : 1;
+                    const shielded = player === 1 ? p2Shield : p1Shield;
+                    if (shielded) {
+                        showFeedback("🛡️ Attack Blocked!");
+                        player === 1 ? setP2Shield(false) : setP1Shield(false);
+                        return;
+                    }
+
+                    const amount = player === 1 && p1DoubleAttack ? card.damage * 2 :
+                                 player === 2 && p2DoubleAttack ? card.damage * 2 :
+                                 card.damage;
+
+                    const ignoreWall = card.special === "trojan";
+
+                    if (player === 1) {
+                        if (p2Wall > 0 && !ignoreWall) {
+                            const wallDamage = Math.min(p2Wall, amount);
+                            const remaining = amount - wallDamage;
+                            setP2Wall(prev => Math.max(0, prev - wallDamage));
+                            // Show wall damage effect
+                            showEffectText(`-${wallDamage}`, '#ef4444', enemyPlayer);
+                            shakeFence(enemyPlayer);
+                            playSound('wallDamage', Math.min(1, wallDamage / 15));
+                            if (remaining > 0) {
+                                setP2Castle(prev => Math.max(0, prev - remaining));
+                                // Show castle damage effect - delayed
+                                setTimeout(() => {
+                                    showEffectText(`-${remaining}`, '#dc2626', enemyPlayer);
+                                    shakeCastle(enemyPlayer);
+                                    playSound('castleDamage', Math.min(1, remaining / 20));
+                                }, 250);
+                            }
+                        } else {
+                            setP2Castle(prev => Math.max(0, prev - amount));
+                            // Show castle damage effect
+                            showEffectText(`-${amount}`, '#dc2626', enemyPlayer);
+                            shakeCastle(enemyPlayer);
+                            playSound('castleDamage', Math.min(1, amount / 20));
+                        }
+                        if (p1DoubleAttack) setP1DoubleAttack(false);
+                    } else {
+                        if (p1Wall > 0 && !ignoreWall) {
+                            const wallDamage = Math.min(p1Wall, amount);
+                            const remaining = amount - wallDamage;
+                            setP1Wall(prev => Math.max(0, prev - wallDamage));
+                            // Show wall damage effect
+                            showEffectText(`-${wallDamage}`, '#ef4444', enemyPlayer);
+                            shakeFence(enemyPlayer);
+                            playSound('wallDamage', Math.min(1, wallDamage / 15));
+                            if (remaining > 0) {
+                                setP1Castle(prev => Math.max(0, prev - remaining));
+                                // Show castle damage effect - delayed
+                                setTimeout(() => {
+                                    showEffectText(`-${remaining}`, '#dc2626', enemyPlayer);
+                                    shakeCastle(enemyPlayer);
+                                    playSound('castleDamage', Math.min(1, remaining / 20));
+                                }, 250);
+                            }
+                        } else {
+                            setP1Castle(prev => Math.max(0, prev - amount));
+                            // Show castle damage effect
+                            showEffectText(`-${amount}`, '#dc2626', enemyPlayer);
+                            shakeCastle(enemyPlayer);
+                            playSound('castleDamage', Math.min(1, amount / 20));
+                        }
+                        if (p2DoubleAttack) setP2DoubleAttack(false);
+                    }
+                }
+
+                // Resource effects
+                if (card.builderGain) {
+                    player === 1 ? setP1Builders(prev => prev + card.builderGain) : setP2Builders(prev => prev + card.builderGain);
+                    showResourceEffect(`+${card.builderGain} 👷`, '#f59e0b', player);
+                    playSound('resourceGain');
+                }
+                if (card.soldierGain) {
+                    player === 1 ? setP1Soldiers(prev => prev + card.soldierGain) : setP2Soldiers(prev => prev + card.soldierGain);
+                    showResourceEffect(`+${card.soldierGain} ⚔️`, '#ef4444', player);
+                    playSound('resourceGain');
+                }
+                if (card.mageGain) {
+                    player === 1 ? setP1Mages(prev => prev + card.mageGain) : setP2Mages(prev => prev + card.mageGain);
+                    showResourceEffect(`+${card.mageGain} 🧙`, '#a855f7', player);
+                    playSound('resourceGain');
+                }
+                if (card.brickGain) {
+                    player === 1 ? setP1Bricks(prev => prev + card.brickGain) : setP2Bricks(prev => prev + card.brickGain);
+                    showResourceEffect(`+${card.brickGain} 🧱`, '#f59e0b', player);
+                    playSound('resourceGain');
+                }
+                if (card.weaponGain) {
+                    player === 1 ? setP1Weapons(prev => prev + card.weaponGain) : setP2Weapons(prev => prev + card.weaponGain);
+                    showResourceEffect(`+${card.weaponGain} ⚔️`, '#ef4444', player);
+                    playSound('resourceGain');
+                }
+                if (card.crystalGain) {
+                    player === 1 ? setP1Crystals(prev => prev + card.crystalGain) : setP2Crystals(prev => prev + card.crystalGain);
+                    showResourceEffect(`+${card.crystalGain} 💎`, '#a855f7', player);
+                    playSound('resourceGain');
+                }
+
+                // Special effects
+                if (card.special) {
+                    const enemyPlayer = player === 1 ? 2 : 1;
+                    switch(card.special) {
+                        case "reverse":
+                            if (player === 1) {
+                                setP1Wall(prev => Math.max(0, prev - 4));
+                                setP1Castle(prev => Math.min(100, prev + 8));
+                                showEffectText('-4 🚧', '#ef4444', player, {x: -40, y: 20});
+                                setTimeout(() => showEffectText('+8 🏰', '#4ade80', player, {x: 40, y: -20}), 300);
+                                playSound('wallDamage', 0.3);
+                                setTimeout(() => playSound('castleGain'), 300);
+                            } else {
+                                setP2Wall(prev => Math.max(0, prev - 4));
+                                setP2Castle(prev => Math.min(100, prev + 8));
+                                showEffectText('-4 🚧', '#ef4444', player, {x: -40, y: 20});
+                                setTimeout(() => showEffectText('+8 🏰', '#4ade80', player, {x: 40, y: -20}), 300);
+                                playSound('wallDamage', 0.3);
+                                setTimeout(() => playSound('castleGain'), 300);
+                            }
+                            break;
+                        case "wain":
+                            if (player === 1) {
+                                setP2Castle(prev => Math.max(0, prev - 6));
+                                setP1Castle(prev => Math.min(100, prev + 6));
+                                showEffectText('-6', '#dc2626', enemyPlayer);
+                                shakeCastle(enemyPlayer);
+                                setTimeout(() => showEffectText('+6', '#4ade80', player), 400);
+                                playSound('castleDamage', 0.4);
+                                setTimeout(() => playSound('castleGain'), 400);
+                            } else {
+                                setP1Castle(prev => Math.max(0, prev - 6));
+                                setP2Castle(prev => Math.min(100, prev + 6));
+                                showEffectText('-6', '#dc2626', enemyPlayer);
+                                shakeCastle(enemyPlayer);
+                                setTimeout(() => showEffectText('+6', '#4ade80', player), 400);
+                                playSound('castleDamage', 0.4);
+                                setTimeout(() => playSound('castleGain'), 400);
+                            }
+                            break;
+                        case "school":
+                            if (player === 1) {
+                                setP1Builders(prev => prev + 1);
+                                setP1Mages(prev => prev + 1);
+                                setP1Soldiers(prev => prev + 1);
+                            } else {
+                                setP2Builders(prev => prev + 1);
+                                setP2Mages(prev => prev + 1);
+                                setP2Soldiers(prev => prev + 1);
+                            }
+                            playSound('resourceGain');
+                            break;
+                        case "shield":
+                            player === 1 ? setP1Shield(true) : setP2Shield(true);
+                            playSound('special');
+                            break;
+                        case "doubleBuild":
+                            player === 1 ? setP1DoubleBuild(true) : setP2DoubleBuild(true);
+                            playSound('special');
+                            break;
+                        case "doubleAttack":
+                            player === 1 ? setP1DoubleAttack(true) : setP2DoubleAttack(true);
+                            playSound('special');
+                            break;
+                        case "removeBricks":
+                            player === 1 ? setP2Bricks(prev => Math.max(0, prev - 8)) : setP1Bricks(prev => Math.max(0, prev - 8));
+                            playSound('special');
+                            break;
+                        case "removeCrystals":
+                            player === 1 ? setP2Crystals(prev => Math.max(0, prev - 8)) : setP1Crystals(prev => Math.max(0, prev - 8));
+                            playSound('special');
+                            break;
+                        case "removeWeapons":
+                            player === 1 ? setP2Weapons(prev => Math.max(0, prev - 8)) : setP1Weapons(prev => Math.max(0, prev - 8));
+                            playSound('special');
+                            break;
+                        case "roadblock":
+                            player === 1 ? setP2Roadblock(true) : setP1Roadblock(true);
+                            playSound('special');
+                            break;
+                        case "curse":
+                            player === 1 ? setP2Cursed(true) : setP1Cursed(true);
+                            playSound('special');
+                            break;
+                        case "bribeBuilder":
+                            if (player === 1) {
+                                setP2Builders(prev => Math.max(0, prev - 1));
+                                setP1Builders(prev => prev + 1);
+                            } else {
+                                setP1Builders(prev => Math.max(0, prev - 1));
+                                setP2Builders(prev => prev + 1);
+                            }
+                            playSound('special');
+                            break;
+                        case "bribeMage":
+                            if (player === 1) {
+                                setP2Mages(prev => Math.max(0, prev - 1));
+                                setP1Mages(prev => prev + 1);
+                            } else {
+                                setP1Mages(prev => Math.max(0, prev - 1));
+                                setP2Mages(prev => prev + 1);
+                            }
+                            playSound('special');
+                            break;
+                        case "bribeSoldier":
+                            if (player === 1) {
+                                setP2Soldiers(prev => Math.max(0, prev - 1));
+                                setP1Soldiers(prev => prev + 1);
+                            } else {
+                                setP1Soldiers(prev => Math.max(0, prev - 1));
+                                setP2Soldiers(prev => prev + 1);
+                            }
+                            playSound('special');
+                            break;
+                        case "thief":
+                            if (player === 1) {
+                                const stolenB = Math.min(6, p2Bricks);
+                                const stolenW = Math.min(6, p2Weapons);
+                                const stolenC = Math.min(6, p2Crystals);
+                                setP2Bricks(prev => prev - stolenB);
+                                setP2Weapons(prev => prev - stolenW);
+                                setP2Crystals(prev => prev - stolenC);
+                                setP1Bricks(prev => prev + stolenB);
+                                setP1Weapons(prev => prev + stolenW);
+                                setP1Crystals(prev => prev + stolenC);
+                            } else {
+                                const stolenB = Math.min(6, p1Bricks);
+                                const stolenW = Math.min(6, p1Weapons);
+                                const stolenC = Math.min(6, p1Crystals);
+                                setP1Bricks(prev => prev - stolenB);
+                                setP1Weapons(prev => prev - stolenW);
+                                setP1Crystals(prev => prev - stolenC);
+                                setP2Bricks(prev => prev + stolenB);
+                                setP2Weapons(prev => prev + stolenW);
+                                setP2Crystals(prev => prev + stolenC);
+                            }
+                            playSound('special');
+                            break;
+                        case "dispel":
+                            if (player === 1) {
+                                setP2Shield(false);
+                                setP2DoubleBuild(false);
+                                setP2DoubleAttack(false);
+                            } else {
+                                setP1Shield(false);
+                                setP1DoubleBuild(false);
+                                setP1DoubleAttack(false);
+                            }
+                            playSound('special');
+                            break;
+                        case "sabotage":
+                            // Force enemy to discard random card
+                            const enemyCards = player === 1 ? p2Cards : p1Cards;
+                            if (enemyCards.length > 0) {
+                                const randomIndex = Math.floor(Math.random() * enemyCards.length);
+                                const newCard = {...CARD_DATABASE[Math.floor(Math.random() * CARD_DATABASE.length)]};
+                                if (player === 1) {
+                                    setP2Cards(prev => prev.map((c, i) => i === randomIndex ? newCard : c));
+                                } else {
+                                    setP1Cards(prev => prev.map((c, i) => i === randomIndex ? newCard : c));
+                                }
+                            }
+                            playSound('special');
+                            break;
+                    }
+                }
+            };
+
+            const endTurn = () => {
+                // Generate resources
+                if (currentTurn === 1) {
+                    if (!p1Roadblock) {
+                        setP1Bricks(prev => prev + p1Builders);
+                        setP1Weapons(prev => prev + p1Soldiers);
+                        setP1Crystals(prev => prev + p1Mages);
+                    } else {
+                        setP1Roadblock(false);
+                    }
+
+                    if (p1Cursed) {
+                        setP1Builders(prev => Math.max(0, prev - 1));
+                        setP1Soldiers(prev => Math.max(0, prev - 1));
+                        setP1Mages(prev => Math.max(0, prev - 1));
+                    }
+                } else {
+                    if (!p2Roadblock) {
+                        setP2Bricks(prev => prev + p2Builders);
+                        setP2Weapons(prev => prev + p2Soldiers);
+                        setP2Crystals(prev => prev + p2Mages);
+                    } else {
+                        setP2Roadblock(false);
+                    }
+
+                    if (p2Cursed) {
+                        setP2Builders(prev => Math.max(0, prev - 1));
+                        setP2Soldiers(prev => Math.max(0, prev - 1));
+                        setP2Mages(prev => Math.max(0, prev - 1));
+                    }
+                }
+
+                setCurrentTurn(currentTurn === 1 ? 2 : 1);
+                setCardPlayedThisTurn(false);
+                playSound('turn');
+            };
+
+            // Check win conditions
+            useEffect(() => {
+                if (p1Castle >= 100) {
+                    playSound('victory');
+                    setGameOver("🎉 Player 1 Wins! 🎉");
+                } else if (p2Castle >= 100) {
+                    playSound('victory');
+                    setGameOver("🎉 Player 2 Wins! 🎉");
+                } else if (p1Castle <= 0) {
+                    playSound('victory');
+                    setGameOver("🎉 Player 2 Wins! 🎉");
+                } else if (p2Castle <= 0) {
+                    playSound('victory');
+                    setGameOver("🎉 Player 1 Wins! 🎉");
+                }
+            }, [p1Castle, p2Castle]);
+
+            const resetGame = () => {
+                setP1Castle(30);
+                setP1Wall(10);
+                setP1Builders(2);
+                setP1Bricks(5);
+                setP1Soldiers(2);
+                setP1Weapons(5);
+                setP1Mages(2);
+                setP1Crystals(5);
+                setP1Shield(false);
+                setP1DoubleBuild(false);
+                setP1DoubleAttack(false);
+                setP1Cursed(false);
+                setP1Roadblock(false);
+
+                setP2Castle(30);
+                setP2Wall(10);
+                setP2Builders(2);
+                setP2Bricks(5);
+                setP2Soldiers(2);
+                setP2Weapons(5);
+                setP2Mages(2);
+                setP2Crystals(5);
+                setP2Shield(false);
+                setP2DoubleBuild(false);
+                setP2DoubleAttack(false);
+                setP2Cursed(false);
+                setP2Roadblock(false);
+
+                setCurrentTurn(1);
+                setGameOver(null);
+                setCardPlayedThisTurn(false);
+                dealCards();
+            };
+
+            // Calculate castle visual size (30-100 HP maps to 100px-300px height)
+            const getCastleHeight = (hp) => {
+                return Math.max(100, Math.min(300, (hp / 100) * 300));
+            };
+
+            // Calculate wall/fence height (0-50 maps to 0-60px height)
+            const getWallHeight = (wall) => {
+                return Math.max(0, Math.min(60, (wall / 50) * 60));
+            };
+
+            return (
+                <div className="w-screen h-screen flex flex-col relative">
+                    {/* Lobby Menu */}
+                    {gameMode === 'menu' && (
+                        <div className="fixed inset-0 bg-black bg-opacity-90 flex items-center justify-center z-[1000]">
+                            <div className="bg-gradient-to-br from-blue-500 to-purple-600 p-12 rounded-3xl border-8 border-white text-center max-w-md">
+                                <h1 className="text-5xl font-black text-white mb-8 drop-shadow-lg">🏰 Castle Wars</h1>
+                                <div className="space-y-4">
+                                    <button
+                                        onClick={startLocalGame}
+                                        className="w-full px-8 py-4 text-2xl bg-green-500 hover:bg-green-600 text-white rounded-xl font-bold transition-all shadow-lg"
+                                    >
+                                        🎮 Local Game
+                                    </button>
+                                    <button
+                                        onClick={createLobby}
+                                        className="w-full px-8 py-4 text-2xl bg-yellow-500 hover:bg-yellow-600 text-white rounded-xl font-bold transition-all shadow-lg"
+                                    >
+                                        ✨ Create Lobby
+                                    </button>
+                                    <div className="space-y-2">
+                                        <input
+                                            type="text"
+                                            placeholder="ENTER CODE"
+                                            maxLength={5}
+                                            value={lobbyInput}
+                                            onChange={(e) => setLobbyInput(e.target.value.toUpperCase())}
+                                            className="w-full px-4 py-3 text-2xl text-center font-bold uppercase rounded-xl border-4 border-white text-black"
+                                        />
+                                        <button
+                                            onClick={joinLobby}
+                                            className="w-full px-8 py-4 text-2xl bg-blue-500 hover:bg-blue-600 text-white rounded-xl font-bold transition-all shadow-lg"
+                                        >
+                                            🔗 Join Lobby
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* Waiting for Opponent */}
+                    {gameMode === 'waiting' && (
+                        <div className="fixed inset-0 bg-black bg-opacity-90 flex items-center justify-center z-[1000]">
+                            <div className="bg-gradient-to-br from-blue-500 to-purple-600 p-12 rounded-3xl border-8 border-white text-center max-w-md">
+                                <h2 className="text-4xl font-black text-white mb-6">Lobby Code:</h2>
+                                <div className="text-7xl font-black text-yellow-300 mb-8 tracking-widest drop-shadow-lg">
+                                    {lobbyCode}
+                                </div>
+                                <div className="text-2xl text-white animate-pulse">⏳ Waiting for opponent...</div>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* Top Section - Resources */}
+                    <div className="flex justify-between p-4 h-auto py-3">
+                        {/* Player 1 Resources */}
+                        <div className="flex flex-col gap-2 min-w-[280px]">
+                            <div className={`text-3xl font-black text-center transition-all rounded-xl ${currentTurn === 1 ? 'text-blue-500 active-player bg-white p-3 border-4 border-blue-400 shadow-lg shadow-blue-400/50' : 'text-white drop-shadow-[3px_3px_0_black] py-3'}`}>
+                                Player 1
+                            </div>
+                            <div className="grid grid-cols-2 gap-2">
+                                {/* Workers Column */}
+                                <div className="flex flex-col gap-2">
+                                    <div className="bg-gradient-to-br from-amber-500 to-amber-700 p-2 rounded-lg border-3 border-black shadow-lg">
+                                        <div className="flex flex-col items-center">
+                                            <span className="text-white text-xs font-bold">👷 Builders</span>
+                                            <span className="text-white text-2xl font-bold drop-shadow-[2px_2px_2px_black]">{p1Builders}</span>
+                                        </div>
+                                    </div>
+                                    <div className="bg-gradient-to-br from-red-500 to-red-700 p-2 rounded-lg border-3 border-black shadow-lg">
+                                        <div className="flex flex-col items-center">
+                                            <span className="text-white text-xs font-bold">⚔️ Soldiers</span>
+                                            <span className="text-white text-2xl font-bold drop-shadow-[2px_2px_2px_black]">{p1Soldiers}</span>
+                                        </div>
+                                    </div>
+                                    <div className="bg-gradient-to-br from-purple-500 to-purple-700 p-2 rounded-lg border-3 border-black shadow-lg">
+                                        <div className="flex flex-col items-center">
+                                            <span className="text-white text-xs font-bold">🧙 Mages</span>
+                                            <span className="text-white text-2xl font-bold drop-shadow-[2px_2px_2px_black]">{p1Mages}</span>
+                                        </div>
+                                    </div>
+                                </div>
+                                {/* Resources Column */}
+                                <div className="flex flex-col gap-2">
+                                    <div className="bg-gradient-to-br from-amber-400 to-amber-600 p-2 rounded-lg border-3 border-black shadow-lg">
+                                        <div className="flex flex-col items-center">
+                                            <span className="text-white text-xs font-bold">🧱 Bricks</span>
+                                            <span className="text-white text-2xl font-bold drop-shadow-[2px_2px_2px_black]">{p1Bricks}</span>
+                                        </div>
+                                    </div>
+                                    <div className="bg-gradient-to-br from-red-400 to-red-600 p-2 rounded-lg border-3 border-black shadow-lg">
+                                        <div className="flex flex-col items-center">
+                                            <span className="text-white text-xs font-bold">🗡️ Weapons</span>
+                                            <span className="text-white text-2xl font-bold drop-shadow-[2px_2px_2px_black]">{p1Weapons}</span>
+                                        </div>
+                                    </div>
+                                    <div className="bg-gradient-to-br from-purple-400 to-purple-600 p-2 rounded-lg border-3 border-black shadow-lg">
+                                        <div className="flex flex-col items-center">
+                                            <span className="text-white text-xs font-bold">💎 Crystals</span>
+                                            <span className="text-white text-2xl font-bold drop-shadow-[2px_2px_2px_black]">{p1Crystals}</span>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                            {/* Status indicators */}
+                            <div className="flex flex-wrap gap-1">
+                                {p1Shield && <span className="text-xs bg-blue-500 text-white px-2 py-1 rounded">🛡️ Shield</span>}
+                                {p1DoubleBuild && <span className="text-xs bg-green-500 text-white px-2 py-1 rounded">2x Build</span>}
+                                {p1DoubleAttack && <span className="text-xs bg-red-500 text-white px-2 py-1 rounded">2x Attack</span>}
+                                {p1Cursed && <span className="text-xs bg-purple-500 text-white px-2 py-1 rounded">😈 Cursed</span>}
+                                {p1Roadblock && <span className="text-xs bg-gray-500 text-white px-2 py-1 rounded">🚧 Blocked</span>}
+                            </div>
+                        </div>
+
+                        {/* Player 2 Resources */}
+                        <div className="flex flex-col gap-2 min-w-[280px]">
+                            <div className={`text-3xl font-black text-center transition-all rounded-xl ${currentTurn === 2 ? 'text-red-500 active-player bg-white p-3 border-4 border-red-400 shadow-lg shadow-red-400/50' : 'text-white drop-shadow-[3px_3px_0_black] py-3'}`}>
+                                Player 2
+                            </div>
+                            <div className="grid grid-cols-2 gap-2">
+                                {/* Workers Column */}
+                                <div className="flex flex-col gap-2">
+                                    <div className="bg-gradient-to-br from-amber-500 to-amber-700 p-2 rounded-lg border-3 border-black shadow-lg">
+                                        <div className="flex flex-col items-center">
+                                            <span className="text-white text-xs font-bold">👷 Builders</span>
+                                            <span className="text-white text-2xl font-bold drop-shadow-[2px_2px_2px_black]">{p2Builders}</span>
+                                        </div>
+                                    </div>
+                                    <div className="bg-gradient-to-br from-red-500 to-red-700 p-2 rounded-lg border-3 border-black shadow-lg">
+                                        <div className="flex flex-col items-center">
+                                            <span className="text-white text-xs font-bold">⚔️ Soldiers</span>
+                                            <span className="text-white text-2xl font-bold drop-shadow-[2px_2px_2px_black]">{p2Soldiers}</span>
+                                        </div>
+                                    </div>
+                                    <div className="bg-gradient-to-br from-purple-500 to-purple-700 p-2 rounded-lg border-3 border-black shadow-lg">
+                                        <div className="flex flex-col items-center">
+                                            <span className="text-white text-xs font-bold">🧙 Mages</span>
+                                            <span className="text-white text-2xl font-bold drop-shadow-[2px_2px_2px_black]">{p2Mages}</span>
+                                        </div>
+                                    </div>
+                                </div>
+                                {/* Resources Column */}
+                                <div className="flex flex-col gap-2">
+                                    <div className="bg-gradient-to-br from-amber-400 to-amber-600 p-2 rounded-lg border-3 border-black shadow-lg">
+                                        <div className="flex flex-col items-center">
+                                            <span className="text-white text-xs font-bold">🧱 Bricks</span>
+                                            <span className="text-white text-2xl font-bold drop-shadow-[2px_2px_2px_black]">{p2Bricks}</span>
+                                        </div>
+                                    </div>
+                                    <div className="bg-gradient-to-br from-red-400 to-red-600 p-2 rounded-lg border-3 border-black shadow-lg">
+                                        <div className="flex flex-col items-center">
+                                            <span className="text-white text-xs font-bold">🗡️ Weapons</span>
+                                            <span className="text-white text-2xl font-bold drop-shadow-[2px_2px_2px_black]">{p2Weapons}</span>
+                                        </div>
+                                    </div>
+                                    <div className="bg-gradient-to-br from-purple-400 to-purple-600 p-2 rounded-lg border-3 border-black shadow-lg">
+                                        <div className="flex flex-col items-center">
+                                            <span className="text-white text-xs font-bold">💎 Crystals</span>
+                                            <span className="text-white text-2xl font-bold drop-shadow-[2px_2px_2px_black]">{p2Crystals}</span>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                            {/* Status indicators */}
+                            <div className="flex flex-wrap gap-1">
+                                {p2Shield && <span className="text-xs bg-blue-500 text-white px-2 py-1 rounded">🛡️ Shield</span>}
+                                {p2DoubleBuild && <span className="text-xs bg-green-500 text-white px-2 py-1 rounded">2x Build</span>}
+                                {p2DoubleAttack && <span className="text-xs bg-red-500 text-white px-2 py-1 rounded">2x Attack</span>}
+                                {p2Cursed && <span className="text-xs bg-purple-500 text-white px-2 py-1 rounded">😈 Cursed</span>}
+                                {p2Roadblock && <span className="text-xs bg-gray-500 text-white px-2 py-1 rounded">🚧 Blocked</span>}
+                            </div>
+                        </div>
+                    </div>
+
+                    {/* Battlefield */}
+                    <div className="flex-1 flex justify-around items-end px-8 pb-8 relative">
+                        {/* Player 1 Castle */}
+                        <div className="flex flex-col items-center gap-4">
+                            {/* Fence in front */}
+                            <div
+                                className="fence-bar text-blue-600 w-64"
+                                style={{ height: `${getWallHeight(p1Wall)}px` }}
+                            />
+                            {/* Castle */}
+                            <div
+                                className="castle-grow bg-gradient-to-br from-blue-300 via-blue-400 to-blue-600 border-4 border-blue-900 rounded-t-lg shadow-2xl w-64 relative"
+                                style={{ height: `${getCastleHeight(p1Castle)}px` }}
+                            >
+                                <div className="absolute inset-0 flex justify-between p-2">
+                                    <div className="w-12 h-full bg-gradient-to-b from-blue-400 to-blue-600 border-2 border-blue-900 rounded-t-lg"></div>
+                                    <div className="w-12 h-full bg-gradient-to-b from-blue-400 to-blue-600 border-2 border-blue-900 rounded-t-lg"></div>
+                                </div>
+                            </div>
+                            {/* Stats */}
+                            <div className="flex gap-2">
+                                <div className="bg-gradient-to-br from-yellow-500 to-yellow-700 p-3 rounded-xl border-4 border-black shadow-xl min-w-[90px]">
+                                    <div className="flex flex-col items-center">
+                                        <span className="text-white text-sm font-bold drop-shadow-[1px_1px_2px_black]">🏰 Castle</span>
+                                        <span className="text-white text-3xl font-bold drop-shadow-[2px_2px_2px_black]">{p1Castle}</span>
+                                    </div>
+                                </div>
+                                <div className="bg-gradient-to-br from-stone-500 to-stone-700 p-3 rounded-xl border-4 border-black shadow-xl min-w-[90px]">
+                                    <div className="flex flex-col items-center">
+                                        <span className="text-white text-sm font-bold drop-shadow-[1px_1px_2px_black]">🚧 Wall</span>
+                                        <span className="text-white text-3xl font-bold drop-shadow-[2px_2px_2px_black]">{p1Wall}</span>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        {/* Player 2 Castle */}
+                        <div className="flex flex-col items-center gap-4">
+                            {/* Fence in front */}
+                            <div
+                                className="fence-bar text-red-600 w-64"
+                                style={{ height: `${getWallHeight(p2Wall)}px` }}
+                            />
+                            {/* Castle */}
+                            <div
+                                className="castle-grow bg-gradient-to-br from-red-300 via-red-400 to-red-600 border-4 border-red-900 rounded-t-lg shadow-2xl w-64 relative"
+                                style={{ height: `${getCastleHeight(p2Castle)}px` }}
+                            >
+                                <div className="absolute inset-0 flex justify-between p-2">
+                                    <div className="w-12 h-full bg-gradient-to-b from-red-400 to-red-600 border-2 border-red-900 rounded-t-lg"></div>
+                                    <div className="w-12 h-full bg-gradient-to-b from-red-400 to-red-600 border-2 border-red-900 rounded-t-lg"></div>
+                                </div>
+                            </div>
+                            {/* Stats */}
+                            <div className="flex gap-2">
+                                <div className="bg-gradient-to-br from-yellow-500 to-yellow-700 p-3 rounded-xl border-4 border-black shadow-xl min-w-[90px]">
+                                    <div className="flex flex-col items-center">
+                                        <span className="text-white text-sm font-bold drop-shadow-[1px_1px_2px_black]">🏰 Castle</span>
+                                        <span className="text-white text-3xl font-bold drop-shadow-[2px_2px_2px_black]">{p2Castle}</span>
+                                    </div>
+                                </div>
+                                <div className="bg-gradient-to-br from-stone-500 to-stone-700 p-3 rounded-xl border-4 border-black shadow-xl min-w-[90px]">
+                                    <div className="flex flex-col items-center">
+                                        <span className="text-white text-sm font-bold drop-shadow-[1px_1px_2px_black]">🚧 Wall</span>
+                                        <span className="text-white text-3xl font-bold drop-shadow-[2px_2px_2px_black]">{p2Wall}</span>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+
+                    {/* Cards Area */}
+                    <div className="h-52 flex justify-center items-center gap-3 px-4 bg-black bg-opacity-40 border-t-4 border-black overflow-x-auto">
+                        {(gameMode === 'local' || (gameMode === 'multiplayer' && myPlayerNumber === currentTurn)) && (currentTurn === 1 ? p1Cards : p2Cards).map((card, index) => {
+                            const canAfford = canAffordCard(card, currentTurn);
+                            const cardTypeColor =
+                                card.type === 'build' ? 'from-green-400 to-green-600' :
+                                card.type === 'attack' ? 'from-red-400 to-red-600' :
+                                card.type === 'resource' ? 'from-blue-400 to-blue-600' :
+                                'from-purple-400 to-purple-600';
+
+                            return (
+                                <div key={`${card.id}-${index}`} className="flex flex-col gap-2">
+                                    <div
+                                        className={`w-36 min-w-[144px] h-44 bg-gradient-to-br ${cardTypeColor} rounded-xl border-4 border-black p-2 cursor-pointer transition-all shadow-xl hover:-translate-y-4 hover:scale-105 flex flex-col relative ${!canAfford || cardPlayedThisTurn ? 'opacity-50 cursor-not-allowed hover:translate-y-0 hover:scale-100' : ''}`}
+                                        onClick={(e) => playCard(card, currentTurn, e.currentTarget)}
+                                    >
+                                        <div className="absolute top-1 right-1 flex flex-col gap-1">
+                                            {Object.entries(card.cost).map(([resource, amount]) => {
+                                                const colorClass =
+                                                    resource === 'bricks' ? 'bg-gradient-to-br from-amber-500 to-amber-700' :
+                                                    resource === 'weapons' ? 'bg-gradient-to-br from-red-500 to-red-700' :
+                                                    'bg-gradient-to-br from-purple-500 to-purple-700';
+                                                return (
+                                                    <div key={resource} className={`${colorClass} rounded-lg px-2 py-1 border-3 border-black shadow-lg flex items-center gap-1 min-w-[50px] justify-center`}>
+                                                        <span className="text-lg">
+                                                            {resource === 'bricks' && '🧱'}
+                                                            {resource === 'weapons' && '⚔️'}
+                                                            {resource === 'crystals' && '💎'}
+                                                        </span>
+                                                        <span className="text-white text-base font-black drop-shadow-[2px_2px_2px_black]">{amount}</span>
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                        <div className="text-sm font-bold text-white text-center mt-6 mb-2 drop-shadow-[2px_2px_2px_black]">
+                                            {card.name}
+                                        </div>
+                                        <div className="text-5xl text-center my-2">
+                                            {card.icon}
+                                        </div>
+                                        <div className="text-[11px] text-white text-center bg-black bg-opacity-60 px-2 py-1 rounded-lg font-bold leading-tight flex-1 flex items-center justify-center">
+                                            {card.effect}
+                                        </div>
+                                    </div>
+                                    {/* Discard button */}
+                                    <button
+                                        className={`px-2 py-1 text-xs bg-gray-600 hover:bg-gray-700 text-white rounded border-2 border-black font-bold transition-all ${cardPlayedThisTurn ? 'opacity-50 cursor-not-allowed' : ''}`}
+                                        onClick={() => discardCard(card, currentTurn)}
+                                        disabled={cardPlayedThisTurn}
+                                    >
+                                        🗑️ Discard
+                                    </button>
+                                </div>
+                            );
+                        })}
+                    </div>
+
+                    {/* Feedback */}
+                    {feedback && (
+                        <div className="action-feedback text-4xl font-bold text-white drop-shadow-[3px_3px_6px_black]">
+                            {feedback}
+                        </div>
+                    )}
+
+                    {/* Game Over */}
+                    {gameOver && (
+                        <div className="fixed inset-0 bg-black bg-opacity-85 flex items-center justify-center z-[1000]">
+                            <div className="bg-gradient-to-br from-yellow-400 to-orange-500 p-12 rounded-3xl border-8 border-black text-center shadow-[0_0_50px_rgba(255,215,0,0.8)]">
+                                <div className="text-5xl text-black font-black drop-shadow-[3px_3px_0_white] mb-8">
+                                    {gameOver}
+                                </div>
+                                <button
+                                    className="px-10 py-5 text-2xl bg-gradient-to-br from-green-400 to-green-600 text-white border-4 border-black rounded-2xl font-black drop-shadow-[2px_2px_2px_black] transition-all hover:scale-110"
+                                    onClick={resetGame}
+                                >
+                                    Play Again 🎮
+                                </button>
+                            </div>
+                        </div>
+                    )}
+                </div>
+            );
+        }
+
+        ReactDOM.render(<CastleWarsGame />, document.getElementById('root'));
+    </script>
+</body>
+</html>
